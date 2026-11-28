@@ -30,14 +30,21 @@
   // The model in one function, identical to lib/model.ts: the page recomputes a row from the
   // snapshot figures and checks the number board.json carries, so the page's code and the board's
   // data are visibly the same arithmetic. The sandbox passes adjusted constants.
+  function growthOf(row, m) {
+    var raw = row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d;
+    var growth = Math.min(m.growth_cap, Math.max(m.growth_floor, raw));
+    return { growth: growth, mult: 1 + (growth / 100) * m.growth_weight };
+  }
+  function maturityOf(row, m) {
+    var age = row.age_days === null || row.age_days === undefined ? m.unknown_age_days : row.age_days;
+    return m.maturity_floor + (Math.min(Math.max(age, 0), m.maturity_days) / m.maturity_days) * m.maturity_range;
+  }
   function impliedOf(row, model) {
     var m = model || DATA.model;
     var tvlMult = Math.min(m.base_multiple, Math.max(m.multiple_floor, m.base_multiple * Math.pow(Math.max(row.tvl_usd, 1) / 1e8, m.multiple_exponent)));
-    var growth = Math.min(m.growth_cap, Math.max(m.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
-    var growthMult = 1 + (growth / 100) * m.growth_weight;
-    var age = row.age_days === null || row.age_days === undefined ? m.unknown_age_days : row.age_days;
-    var maturity = m.maturity_floor + (Math.min(Math.max(age, 0), m.maturity_days) / m.maturity_days) * m.maturity_range;
-    return { implied: Math.max(1, Math.round(row.tvl_usd * tvlMult * growthMult * maturity)), tvlMult: tvlMult, growthMult: growthMult, maturity: maturity, growth: growth };
+    var g = growthOf(row, m);
+    var maturity = maturityOf(row, m);
+    return { implied: Math.max(1, Math.round(row.tvl_usd * tvlMult * g.mult * maturity)), tvlMult: tvlMult, growthMult: g.mult, maturity: maturity, growth: g.growth };
   }
 
   function el(tag, attrs) {
@@ -63,7 +70,8 @@
 
   // The farm plan is the same derivation main.ts writes to board.json: category, chains, TVL and
   // age decide the action, the deepening step, the capital, the hold and every cost and time. No
-  // name is special-cased.
+  // name is special-cased. Each family is one table row: the category keywords that match it and
+  // the text it produces, so adding a family is one row, not a new branch.
   function chainOf(p) { return p.chains && p.chains.length > 0 ? p.chains[0] : 'its main chain'; }
   function secondChainOf(p) { return p.chains && p.chains.length > 1 ? p.chains[1] : null; }
   function capitalFor(p) {
@@ -81,18 +89,24 @@
   function actionFor(p, capital, chain) {
     var c = (p.category || '').toLowerCase();
     var name = p.name;
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt token.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedged position.';
-    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and place one market position on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.';
-    if (c.indexOf('stable') >= 0) return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.';
-    if (c.indexOf('rwa') >= 0) return "Mint $" + capital + " of the protocol's yield-bearing asset on " + chain + ' and hold it.';
-    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy active.';
-    if (c.indexOf('basis') >= 0) return "Deposit $" + capital + " into " + name + "'s basis vault on " + chain + ' and keep the position open.';
-    if (c.indexOf('liquid') >= 0) return 'Deposit $' + capital + ' of the liquid staking asset through ' + name + ' on ' + chain + ' and hold the receipt.';
+    var families = [
+      [['lend', 'cdp', 'collateral'], 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.'],
+      [['dex', 'yield', 'leveraged farm'], 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.'],
+      [['bridge'], 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.'],
+      [['staking', 'restak'], "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt token.'],
+      [['perpetual', 'derivative'], 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedged position.'],
+      [['prediction'], 'Fund $' + capital + ' and place one market position on ' + name + '.'],
+      [['curator', 'allocator'], 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.'],
+      [['stable'], 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.'],
+      [['rwa'], "Mint $" + capital + " of the protocol's yield-bearing asset on " + chain + ' and hold it.'],
+      [['insurance'], 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy active.'],
+      [['basis'], "Deposit $" + capital + " into " + name + "'s basis vault on " + chain + ' and keep the position open.'],
+      [['liquid'], 'Deposit $' + capital + ' of the liquid staking asset through ' + name + ' on ' + chain + ' and hold the receipt.']
+    ];
+    for (var i = 0; i < families.length; i++) {
+      var keys = families[i][0];
+      for (var j = 0; j < keys.length; j++) if (c.indexOf(keys[j]) >= 0) return families[i][1];
+    }
     return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
   }
   function deepenFor(p, capital, chain) {
@@ -100,31 +114,43 @@
     var name = p.name;
     var second = secondChainOf(p);
     var half = Math.max(25, Math.round(capital / 2));
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0) return 'Borrow $' + half + ' against the supply on ' + name + ' and swap it back to USDC, so the wallet shows both sides of the market.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0) return second !== null
-      ? 'Add $' + half + " of liquidity to " + name + "'s pool on " + second + ' as well, so the farm covers two chains.'
-      : 'Add $' + half + ' of liquidity to a second pool on ' + name + ' so the wallet is active in more than one market.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + half + ' back the other way a week later, so the wallet shows activity in both directions.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Restake the receipt token once through " + name + "'s own restaking option and keep the new receipt.";
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Close the first hedge and open a second one in the opposite direction, keeping total margin near $' + capital + '.';
-    if (c.indexOf('prediction') >= 0) return 'Settle the first market, then place a second position in a different market on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Move $' + half + ' into a second vault on ' + name + ' so the wallet holds two vault shares.';
-    if (c.indexOf('stable') >= 0) return 'Use the minted stable asset in one swap on ' + chain + ', then hold the remainder.';
-    if (c.indexOf('rwa') >= 0) return 'Reinvest the first yield payout into the same asset on ' + name + ' instead of withdrawing it.';
-    if (c.indexOf('insurance') >= 0) return 'Renew the cover once before it lapses so the policy stays continuous.';
-    if (c.indexOf('basis') >= 0) return 'Add $' + half + ' to the basis vault after the first week so the deposit is not a single event.';
-    if (c.indexOf('liquid') >= 0) return 'Use the receipt token as collateral in one lending market on ' + chain + ', then repay it.';
+    var families = [
+      [['lend', 'cdp', 'collateral'], 'Borrow $' + half + ' against the supply on ' + name + ' and swap it back to USDC, so the wallet shows both sides of the market.'],
+      [['dex', 'yield', 'leveraged farm'], second !== null
+        ? 'Add $' + half + " of liquidity to " + name + "'s pool on " + second + ' as well, so the farm covers two chains.'
+        : 'Add $' + half + ' of liquidity to a second pool on ' + name + ' so the wallet is active in more than one market.'],
+      [['bridge'], 'Bridge $' + half + ' back the other way a week later, so the wallet shows activity in both directions.'],
+      [['staking', 'restak'], "Restake the receipt token once through " + name + "'s own restaking option and keep the new receipt."],
+      [['perpetual', 'derivative'], 'Close the first hedge and open a second one in the opposite direction, keeping total margin near $' + capital + '.'],
+      [['prediction'], 'Settle the first market, then place a second position in a different market on ' + name + '.'],
+      [['curator', 'allocator'], 'Move $' + half + ' into a second vault on ' + name + ' so the wallet holds two vault shares.'],
+      [['stable'], 'Use the minted stable asset in one swap on ' + chain + ', then hold the remainder.'],
+      [['rwa'], 'Reinvest the first yield payout into the same asset on ' + name + ' instead of withdrawing it.'],
+      [['insurance'], 'Renew the cover once before it lapses so the policy stays continuous.'],
+      [['basis'], 'Add $' + half + ' to the basis vault after the first week so the deposit is not a single event.'],
+      [['liquid'], 'Use the receipt token as collateral in one lending market on ' + chain + ', then repay it.']
+    ];
+    for (var i = 0; i < families.length; i++) {
+      var keys = families[i][0];
+      for (var j = 0; j < keys.length; j++) if (c.indexOf(keys[j]) >= 0) return families[i][1];
+    }
     return second !== null
       ? 'Repeat the deposit on ' + second + ' with $' + half + ' so the farm covers two chains.'
       : 'Make a second deposit of $' + half + ' a week later so the wallet shows repeated activity.';
   }
   function weeklyFor(p) {
     var c = (p.category || '').toLowerCase();
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0) return 'Make one qualifying action each week, such as a supply, a borrow, a repay or a vote.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0) return 'Make one qualifying action each week, such as a swap, a liquidity add, a claim or a vote.';
-    if (c.indexOf('bridge') >= 0) return 'Make one qualifying action each week, such as a bridge, a swap on the destination chain or a vote.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0) return 'Make one qualifying action each week, such as a trade, a margin add or a funding claim.';
-    if (c.indexOf('prediction') >= 0) return 'Make one qualifying action each week, such as a new market position or a settlement.';
+    var families = [
+      [['lend', 'cdp'], 'Make one qualifying action each week, such as a supply, a borrow, a repay or a vote.'],
+      [['dex', 'yield'], 'Make one qualifying action each week, such as a swap, a liquidity add, a claim or a vote.'],
+      [['bridge'], 'Make one qualifying action each week, such as a bridge, a swap on the destination chain or a vote.'],
+      [['perpetual', 'derivative'], 'Make one qualifying action each week, such as a trade, a margin add or a funding claim.'],
+      [['prediction'], 'Make one qualifying action each week, such as a new market position or a settlement.']
+    ];
+    for (var i = 0; i < families.length; i++) {
+      var keys = families[i][0];
+      for (var j = 0; j < keys.length; j++) if (c.indexOf(keys[j]) >= 0) return families[i][1];
+    }
     return 'Make one qualifying action each week, such as a deposit, a swap, a claim or a vote.';
   }
   function stepText(step) {
